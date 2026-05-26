@@ -1,0 +1,18 @@
+[package]
+name = "sozune-umami"
+version = "0.1.0"
+edition = "2021"
+description = "An Umami analytics feeder as an http-wasm plugin for Sōzune."
+license = "MIT"
+repository = "https://github.com/kemeter/sozune-umami"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dev-dependencies]
+http-wasm-host = { path = "../http-wasm" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
