@@ -70,9 +70,19 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
     Some(rest[q1..q2].into())
 }
 
-/// Look up `host` inside the `"websites": { ... }` object and return its id.
-/// Minimal nested lookup, sufficient for the trusted, fixed config shape.
+/// Resolve the website id to report for `host`.
+///
+/// Two config shapes are supported, checked in order:
+/// 1. A flat `"websiteId"` field — set per-route by Sōzune from a
+///    `plugins.umami.websiteId=<id>` label, so a single deployment carries its
+///    own id directly. This is the preferred shape on Kemeter.
+/// 2. A `"websites": { "<host>": "<id>" }` map — the original global config,
+///    looked up by request host. Kept for backward compatibility with a
+///    centrally-configured plugin instance.
 fn website_id_for(json: &str, host: &str) -> Option<String> {
+    if let Some(id) = json_str_field(json, "websiteId") {
+        return Some(id);
+    }
     let ws_start = json.find("\"websites\"")?;
     let obj_start = json[ws_start..].find('{')? + ws_start;
     let obj_end = json[obj_start..].find('}')? + obj_start;
@@ -182,6 +192,23 @@ mod tests {
         assert_eq!(website_id_for(cfg, "a.example").as_deref(), Some("id-a"));
         assert_eq!(website_id_for(cfg, "b.example").as_deref(), Some("id-b"));
         assert_eq!(website_id_for(cfg, "unknown.example"), None);
+    }
+
+    #[test]
+    fn flat_website_id_is_used_regardless_of_host() {
+        // Per-route config: a single `websiteId` applies to every host the
+        // route serves.
+        let cfg = r#"{"umami_host":"http://u:3000","websiteId":"id-flat"}"#;
+        assert_eq!(
+            website_id_for(cfg, "any.example").as_deref(),
+            Some("id-flat")
+        );
+    }
+
+    #[test]
+    fn flat_website_id_wins_over_map() {
+        let cfg = r#"{"websiteId":"id-flat","websites":{"a.example":"id-a"}}"#;
+        assert_eq!(website_id_for(cfg, "a.example").as_deref(), Some("id-flat"));
     }
 
     #[test]
