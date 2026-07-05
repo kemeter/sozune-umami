@@ -104,6 +104,32 @@ fn is_content_path(path: &str) -> bool {
     )
 }
 
+/// True iff `s` has the canonical UUID shape `8-4-4-4-12` hex digits. Umami
+/// rejects a `website` that isn't a UUID with a 400, so we gate on this before
+/// emitting rather than sending a beacon that can only fail. Case-insensitive;
+/// no version/variant checks (Umami itself only parses the shape).
+fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    for (i, &c) in b.iter().enumerate() {
+        match i {
+            8 | 13 | 18 | 23 => {
+                if c != b'-' {
+                    return false;
+                }
+            }
+            _ => {
+                if !c.is_ascii_hexdigit() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn handle_request() -> i64 {
     let cfg = read_via(2048, |p, l| unsafe { get_config(p, l) });
@@ -117,6 +143,13 @@ pub extern "C" fn handle_request() -> i64 {
         Some(id) => id,
         None => return 1, // host not configured for tracking → allow
     };
+
+    // Umami validates `website` as a UUID and answers 400 otherwise. A missing,
+    // empty, or malformed id would make every beacon a guaranteed rejection, so
+    // skip emitting rather than spamming the collector with bad requests.
+    if !is_uuid(&website) {
+        return 1; // misconfigured website id → don't track, allow
+    }
 
     let uri = read_via(2048, |p, l| unsafe { get_uri(p, l) });
     if !is_content_path(&uri) {
@@ -174,6 +207,21 @@ pub extern "C" fn handle_response(_req_ctx: i32, _is_error: i32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uuid_validation() {
+        // Real ids used in production are accepted (any case).
+        assert!(is_uuid("59745765-c13d-4c1a-8de1-c79eeed1e62f"));
+        assert!(is_uuid("59745765-C13D-4C1A-8DE1-C79EEED1E62F"));
+        // Rejected: empty, too short/long, wrong dash positions, non-hex.
+        assert!(!is_uuid(""));
+        assert!(!is_uuid("not-a-uuid"));
+        assert!(!is_uuid("59745765c13d4c1a8de1c79eeed1e62f")); // no dashes
+        assert!(!is_uuid("59745765-c13d-4c1a-8de1-c79eeed1e62")); // 35 chars
+        assert!(!is_uuid("59745765-c13d-4c1a-8de1-c79eeed1e62ff")); // 37 chars
+        assert!(!is_uuid("g9745765-c13d-4c1a-8de1-c79eeed1e62f")); // non-hex
+        assert!(!is_uuid("59745765xc13d-4c1a-8de1-c79eeed1e62f")); // dash slot
+    }
 
     #[test]
     fn extracts_website_id_from_map() {

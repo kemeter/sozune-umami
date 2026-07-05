@@ -39,16 +39,25 @@ impl Sink for RecordingSink {
 struct TestHost {
     uri: String,
     req_headers: HashMap<String, Vec<String>>,
+    config: Vec<u8>,
 }
+
+const DEFAULT_CONFIG: &[u8] =
+    br#"{"umami_host":"http://umami:3000","websites":{"app.example.com":"11111111-2222-4333-8444-555555555555"}}"#;
 
 impl TestHost {
     fn new(host: &str, uri: &str) -> Self {
+        Self::with_config(host, uri, DEFAULT_CONFIG.to_vec())
+    }
+
+    fn with_config(host: &str, uri: &str, config: Vec<u8>) -> Self {
         let mut h = HashMap::new();
         h.insert("host".to_string(), vec![host.to_string()]);
         h.insert("user-agent".to_string(), vec!["test-agent".to_string()]);
         TestHost {
             uri: uri.to_string(),
             req_headers: h,
+            config,
         }
     }
 }
@@ -93,16 +102,19 @@ impl Host for TestHost {
     }
     fn write_body(&mut self, _: HeaderKind, _: &[u8]) {}
     fn config(&self) -> Vec<u8> {
-        br#"{"umami_host":"http://umami:3000","websites":{"app.example.com":"web-123"}}"#.to_vec()
+        self.config.clone()
     }
 }
 
 fn run(host: &str, uri: &str) -> Vec<FetchRequest> {
+    run_host(TestHost::new(host, uri))
+}
+
+fn run_host(mut h: TestHost) -> Vec<FetchRequest> {
     let sink = std::sync::Arc::new(RecordingSink::default());
     let plugin = Plugin::from_bytes(guest_wasm(), Limits::default())
         .unwrap()
         .with_sink(sink.clone());
-    let mut h = TestHost::new(host, uri);
     let next = plugin.handle_request(&mut h).unwrap();
     assert_eq!(next, Next::Continue(0)); // analytics never blocks
     let v = sink.sent.lock().unwrap().clone();
@@ -124,7 +136,7 @@ fn tracked_host_fires_pageview() {
     assert!(beacon.headers.iter().any(|(n, _)| n == "User-Agent"));
     // payload carries the website id, host and url
     let body = String::from_utf8_lossy(&beacon.body);
-    assert!(body.contains("\"website\":\"web-123\""));
+    assert!(body.contains("\"website\":\"11111111-2222-4333-8444-555555555555\""));
     assert!(body.contains("\"hostname\":\"app.example.com\""));
     assert!(body.contains("\"url\":\"/pricing\""));
 }
@@ -137,4 +149,14 @@ fn untracked_host_is_silent() {
 #[test]
 fn asset_request_is_silent() {
     assert!(run("app.example.com", "/static/app.js").is_empty());
+}
+
+#[test]
+fn non_uuid_website_id_is_silent() {
+    // A configured but non-UUID website id would make Umami answer 400 on every
+    // beacon. The plugin must stay silent instead of spamming rejected events.
+    let cfg =
+        br#"{"umami_host":"http://umami:3000","websites":{"app.example.com":"web-123"}}"#.to_vec();
+    let sent = run_host(TestHost::with_config("app.example.com", "/pricing", cfg));
+    assert!(sent.is_empty());
 }
